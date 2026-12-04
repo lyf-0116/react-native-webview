@@ -6,6 +6,7 @@ import {
   ShouldStartLoadRequestEvent,
   WebViewError,
   WebViewErrorEvent,
+  WebViewHttpError,
   WebViewHttpErrorEvent,
   WebViewMessageEvent,
   WebViewNavigation,
@@ -34,6 +35,28 @@ const passesWhitelist = (compiledWhitelist: readonly string[], url: string) => {
 
 const compileWhitelist = (originWhitelist: readonly string[]): readonly string[] =>
   ['about:blank', ...(originWhitelist || [])].map(originWhitelistToRegex);
+
+type WebViewViewState = 'IDLE' | 'LOADING' | 'ERROR';
+
+// Android only emits the loading-error shape (no `domain` field) and main-frame
+// HTTP errors arrive as the separate http-error shape (`statusCode` instead of
+// `code`). Normalize both into the error event the panel renders.
+const normalizeErrorEvent = (
+  nativeEvent: WebViewError | WebViewHttpError,
+): WebViewError => {
+  if ('statusCode' in nativeEvent) {
+    return {
+      ...nativeEvent,
+      code: nativeEvent.statusCode,
+      domain: extractOrigin(nativeEvent.url) || 'Unknown',
+      description: nativeEvent.description || `HTTP error ${nativeEvent.statusCode}`,
+    };
+  }
+  return {
+    ...nativeEvent,
+    domain: nativeEvent.domain ?? (extractOrigin(nativeEvent.url) || 'Unknown'),
+  };
+};
 
 const createOnShouldStartLoadWithRequest = (
   loadRequest: (shouldStart: boolean, url: string, lockIdentifier: number) => void,
@@ -129,11 +152,22 @@ export const useWebViewLogic = ({
     lockIdentifier?: number,
   ) => void;
 }) => {
-  const [viewState, setViewState] = useState<'IDLE' | 'LOADING' | 'ERROR'>(
+  const [viewState, setViewStateState] = useState<WebViewViewState>(
     startInLoadingState ? 'LOADING' : 'IDLE',
   );
   const [lastErrorEvent, setLastErrorEvent] = useState<WebViewError | null>(null);
   const startUrl = useRef<string | null>(null);
+  // Set once an error has been recorded for the current navigation. The
+  // finish event can arrive after the error (e.g. main-frame 4xx, where the
+  // http-error event precedes load finish) and must not wipe the ERROR state.
+  const errorForCurrentLoad = useRef(false);
+
+  const setViewState = useCallback((nextViewState: React.SetStateAction<WebViewViewState>) => {
+    if (nextViewState === 'LOADING') {
+      errorForCurrentLoad.current = false;
+    }
+    setViewStateState(nextViewState);
+  }, []);
 
   const updateNavigationState = useCallback(
     (event: WebViewNavigationEvent) => {
@@ -147,12 +181,19 @@ export const useWebViewLogic = ({
       // Needed for android
       startUrl.current = event.nativeEvent.url;
       // !Needed for android
+      errorForCurrentLoad.current = false;
 
       onLoadStart?.(event);
       updateNavigationState(event);
     },
     [onLoadStart, updateNavigationState],
   );
+
+  const recordError = useCallback((nativeEvent: WebViewError | WebViewHttpError) => {
+    errorForCurrentLoad.current = true;
+    setLastErrorEvent(normalizeErrorEvent(nativeEvent));
+    setViewStateState('ERROR');
+  }, []);
 
   const onLoadingError = useCallback(
     (event: WebViewErrorEvent) => {
@@ -166,10 +207,9 @@ export const useWebViewLogic = ({
       if (event.isDefaultPrevented()) {
         return;
       }
-      setViewState('ERROR');
-      setLastErrorEvent(event.nativeEvent);
+      recordError(event.nativeEvent);
     },
-    [onError, onLoadEnd],
+    [onError, onLoadEnd, recordError],
   );
 
   const onLoadingSubResourceError = useCallback(
@@ -182,8 +222,9 @@ export const useWebViewLogic = ({
   const onHttpError = useCallback(
     (event: WebViewHttpErrorEvent) => {
       onHttpErrorProp?.(event);
+      recordError(event.nativeEvent);
     },
-    [onHttpErrorProp],
+    [onHttpErrorProp, recordError],
   );
 
   // Android Only
@@ -212,8 +253,9 @@ export const useWebViewLogic = ({
         nativeEvent: { url },
       } = event;
       // on Android, only if url === startUrl
-      if (Platform.OS !== 'android' || url === startUrl.current) {
-        setViewState('IDLE');
+      const isCurrentMainFrameLoad = Platform.OS !== 'android' || url === startUrl.current;
+      if (isCurrentMainFrameLoad && !errorForCurrentLoad.current) {
+        setViewStateState('IDLE');
       }
       // !on Android, only if url === startUrl
       updateNavigationState(event);
@@ -235,7 +277,9 @@ export const useWebViewLogic = ({
       } = event;
       // patch for Android only
       if (Platform.OS === 'android' && progress === 1) {
-        setViewState((prevViewState) => (prevViewState === 'LOADING' ? 'IDLE' : prevViewState));
+        setViewStateState((prevViewState) =>
+          prevViewState === 'LOADING' ? 'IDLE' : prevViewState,
+        );
       }
       // !patch for Android only
       onLoadProgress?.(event);

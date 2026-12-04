@@ -816,6 +816,13 @@ open class RNCWebViewManager : ViewGroupManager<RNCWebViewWrapper>(),
         webView.loadUrl(url)
     }
 
+    override fun resetShouldStartLoad(view: RNCWebViewWrapper) {
+        // A rejected legacy shouldStartLoad never goes through loadUrl, so the
+        // waiting-for-command-load filter armed in RNCWebViewClient has to be
+        // cleared explicitly or progress events stay suppressed.
+        view.webView.progressChangedFilter.setWaitingForCommandLoadUrl(false)
+    }
+
     override fun clearFormData(view: RNCWebViewWrapper) {
         view.webView.clearFormData()
     }

@@ -281,6 +281,7 @@ export interface NativeCommands {
   postMessage: (viewRef: React.ElementRef<HostComponent<NativeProps>>, data: string) => void;
   // Android Only
   loadUrl: (viewRef: React.ElementRef<HostComponent<NativeProps>>, url: string) => void;
+  resetShouldStartLoad: (viewRef: React.ElementRef<HostComponent<NativeProps>>) => void;
   clearFormData: (viewRef: React.ElementRef<HostComponent<NativeProps>>) => void;
   clearCache: (
     viewRef: React.ElementRef<HostComponent<NativeProps>>,
@@ -300,6 +301,7 @@ export const Commands = codegenNativeCommands<NativeCommands>({
     'requestFocus',
     'postMessage',
     'loadUrl',
+    'resetShouldStartLoad',
     'clearFormData',
     'clearCache',
     'clearHistory',
