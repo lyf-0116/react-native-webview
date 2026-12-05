@@ -380,7 +380,9 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
     public void callInjectedJavaScript() {
         boolean hasInjectedJS = !TextUtils.isEmpty(injectedJS);
         if (getSettings().getJavaScriptEnabled() && hasInjectedJS) {
-            evaluateJavascriptWithFallback("(function() {\n" + injectedJS + ";\n})();");
+            // Evaluate the source directly, like iOS does at document end, so the value of
+            // its final expression is preserved instead of being swallowed by an IIFE.
+            evaluateJavascriptWithFallback(injectedJS);
         }
         reinjectJavascriptObject(hasInjectedJS);
     }

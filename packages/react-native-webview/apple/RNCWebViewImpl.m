@@ -1670,7 +1670,11 @@ didFinishNavigation:(WKNavigation *)navigation
 - (void)setInjectedJavaScript:(NSString *)source {
   _injectedJavaScript = source;
 
-  self.atEndScript = source == nil ? nil : [[WKUserScript alloc] initWithSource:source
+  // WKUserScript evaluates the source at document end and reports the value of its final
+  // expression. When that value is not a supported type, WebKit logs an "unsupported return
+  // type" error. Appending `true;` keeps the completion value a boolean without changing
+  // the semantics of the injected source.
+  self.atEndScript = source == nil ? nil : [[WKUserScript alloc] initWithSource:[NSString stringWithFormat:@"%@;true;", source]
                                                                   injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
                                                                forMainFrameOnly:_injectedJavaScriptForMainFrameOnly];
 
@@ -1838,9 +1842,10 @@ didFinishNavigation:(WKNavigation *)navigation
                                                                 name:MessageHandlerName];
       [wkWebViewConfig.userContentController addUserScript:self.postMessageScript];
     }
-    if (self.atEndScript) {
-      [wkWebViewConfig.userContentController addUserScript:self.atEndScript];
-    }
+  }
+  // Whether or not messaging is enabled, add the document end script if it exists.
+  if (self.atEndScript) {
+    [wkWebViewConfig.userContentController addUserScript:self.atEndScript];
   }
   // Whether or not messaging is enabled, add the startup script if it exists.
   if (self.atStartScript) {

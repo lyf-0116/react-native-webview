@@ -55,11 +55,13 @@ public class RNCWebViewClient extends WebViewClient {
             cookieManager.flush();
         }
 
+        RNCWebView reactWebView = (RNCWebView) webView;
+
+        // Run injected scripts even when the load reported an error, matching iOS where
+        // document-end user scripts are injected regardless of navigation success.
+        reactWebView.callInjectedJavaScript();
+
         if (!mLastLoadFailed) {
-            RNCWebView reactWebView = (RNCWebView) webView;
-
-            reactWebView.callInjectedJavaScript();
-
             emitFinishEvent(webView, url);
         }
     }
