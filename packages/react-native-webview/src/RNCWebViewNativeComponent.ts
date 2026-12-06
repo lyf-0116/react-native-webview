@@ -44,6 +44,7 @@ export type WebViewErrorEvent = Readonly<{
   canGoBack: boolean;
   canGoForward: boolean;
   lockIdentifier: CodegenTypes.Double;
+  navigationIdentifier: CodegenTypes.Double;
   domain?: string;
   code: CodegenTypes.Int32;
   description: string;
@@ -66,6 +67,7 @@ export type WebViewNavigationEvent = Readonly<{
   canGoBack: boolean;
   canGoForward: boolean;
   lockIdentifier: CodegenTypes.Double;
+  navigationIdentifier: CodegenTypes.Double;
   navigationType: 'click' | 'formsubmit' | 'backforward' | 'reload' | 'formresubmit' | 'other';
   mainDocumentURL?: string;
 }>;
@@ -77,6 +79,7 @@ export type ShouldStartLoadRequestEvent = Readonly<{
   canGoBack: boolean;
   canGoForward: boolean;
   lockIdentifier: CodegenTypes.Double;
+  navigationIdentifier: CodegenTypes.Double;
   navigationType: 'click' | 'formsubmit' | 'backforward' | 'reload' | 'formresubmit' | 'other';
   mainDocumentURL?: string;
   isTopFrame: boolean;

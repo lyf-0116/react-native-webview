@@ -42,6 +42,43 @@ public class RNCWebViewClient extends WebViewClient {
     protected RNCWebView.ProgressChangedFilter progressChangedFilter = null;
     protected @Nullable RNCBasicAuthCredential basicAuthCredential = null;
 
+    /**
+     * Identity of the current top-frame navigation round.
+     *
+     * Every committed top-frame navigation gets a monotonically increasing
+     * identifier which is attached to all of its loading start / finish /
+     * error / progress events. It lets the JS side scope the loading mask to a
+     * single round: a late event from a previous navigation (e.g. a progress
+     * callback after a redirect) can never close the mask of the round that is
+     * actually in flight. Server-side redirects replace the URL inside the same
+     * round, so the landing page still closes the mask that the original URL
+     * opened.
+     */
+    private double mNextNavigationIdentifier = 1;
+    private double mActiveNavigationIdentifier = 0;
+
+    private synchronized double beginNavigationRound() {
+        mActiveNavigationIdentifier = mNextNavigationIdentifier++;
+        return mActiveNavigationIdentifier;
+    }
+
+    private synchronized double ensureNavigationRound() {
+        if (mActiveNavigationIdentifier == 0) {
+            mActiveNavigationIdentifier = mNextNavigationIdentifier++;
+        }
+        return mActiveNavigationIdentifier;
+    }
+
+    private synchronized double getActiveNavigationIdentifier() {
+        return mActiveNavigationIdentifier;
+    }
+
+    private synchronized void endNavigationRound(double navigationIdentifier) {
+        if (navigationIdentifier == mActiveNavigationIdentifier) {
+            mActiveNavigationIdentifier = 0;
+        }
+    }
+
     public void setBasicAuthCredential(@Nullable RNCBasicAuthCredential credential) {
         basicAuthCredential = credential;
     }
@@ -60,7 +97,14 @@ public class RNCWebViewClient extends WebViewClient {
 
             reactWebView.callInjectedJavaScript();
 
-            emitFinishEvent(webView, url);
+            double navigationIdentifier = getActiveNavigationIdentifier();
+            emitFinishEvent(webView, url, navigationIdentifier);
+            endNavigationRound(navigationIdentifier);
+        } else {
+            // A failed navigation reports the error (which ends the round in
+            // onReceivedError) without a successful page finish. Make sure no
+            // stale round can leak past it.
+            endNavigationRound(getActiveNavigationIdentifier());
         }
     }
 
@@ -68,18 +112,27 @@ public class RNCWebViewClient extends WebViewClient {
     public void doUpdateVisitedHistory (WebView webView, String url, boolean isReload) {
       super.doUpdateVisitedHistory(webView, url, isReload);
 
+      // History updates (e.g. pushState from a single-page app) are top-frame
+      // navigations on their own; start a fresh round so the JS loading state
+      // stays attributed to the active document.
+      double navigationIdentifier = beginNavigationRound();
       ((RNCWebView) webView).dispatchEvent(
         webView,
         new TopLoadingStartEvent(
           UIManagerHelper.getSurfaceId(webView),
           RNCWebViewWrapper.getReactTagFromWebView(webView),
-          createWebViewEvent(webView, url)));
+          createWebViewEvent(webView, url, navigationIdentifier)));
     }
 
     @Override
     public void onPageStarted(WebView webView, String url, Bitmap favicon) {
       super.onPageStarted(webView, url, favicon);
       mLastLoadFailed = false;
+      // A new committed top-frame document begins a new navigation round.
+      // Redirect chains call onPageStarted again with the landing URL while the
+      // previous round is still active, so they reuse its identity: the landing
+      // page therefore closes the same mask the original URL opened.
+      ensureNavigationRound();
 
       RNCWebView reactWebView = (RNCWebView) webView;
       reactWebView.callInjectedJavaScriptBeforeContentLoaded();
@@ -95,7 +148,11 @@ public class RNCWebViewClient extends WebViewClient {
             final double lockIdentifier = lock.first;
             final AtomicReference<RNCWebViewModule.ShouldOverrideUrlLoadingLock.ShouldOverrideCallbackState> lockObject = lock.second;
 
-            final WritableMap event = createWebViewEvent(view, url);
+            // The request itself does not open a loading round yet; the round
+            // starts once the navigation commits (onPageStarted). We still
+            // attach the active round so the JS side can attribute the request
+            // to the navigation it belongs to.
+            final WritableMap event = createWebViewEvent(view, url, getActiveNavigationIdentifier());
             event.putDouble("lockIdentifier", lockIdentifier);
             rncWebView.dispatchDirectShouldStartLoadWithRequest(event);
 
@@ -130,7 +187,7 @@ public class RNCWebViewClient extends WebViewClient {
             UIManagerHelper.getEventDispatcherForReactTag((ReactContext) view.getContext(), reactTag).dispatchEvent(new TopShouldStartLoadWithRequestEvent(
                     UIManagerHelper.getSurfaceId(view),
                     reactTag,
-                    createWebViewEvent(view, url)));
+                    createWebViewEvent(view, url, getActiveNavigationIdentifier())));
             return true;
         }
     }
@@ -221,7 +278,7 @@ public class RNCWebViewClient extends WebViewClient {
       String description,
       String failingUrl) {
 
-      WritableMap eventData = createWebViewEvent(webView, failingUrl);
+      WritableMap eventData = createWebViewEvent(webView, failingUrl, getActiveNavigationIdentifier());
       eventData.putDouble("code", errorCode);
       eventData.putString("description", description);
 
@@ -239,16 +296,18 @@ public class RNCWebViewClient extends WebViewClient {
         super.onReceivedError(webView, errorCode, description, failingUrl);
         mLastLoadFailed = true;
 
+        double navigationIdentifier = getActiveNavigationIdentifier();
         // In case of an error JS side expect to get a finish event first, and then get an error event
         // Android WebView does it in the opposite way, so we need to simulate that behavior
-        emitFinishEvent(webView, failingUrl);
+        emitFinishEvent(webView, failingUrl, navigationIdentifier);
 
-        WritableMap eventData = createWebViewEvent(webView, failingUrl);
+        WritableMap eventData = createWebViewEvent(webView, failingUrl, navigationIdentifier);
         eventData.putDouble("code", errorCode);
         eventData.putString("description", description);
 
         int reactTag = RNCWebViewWrapper.getReactTagFromWebView(webView);
         UIManagerHelper.getEventDispatcherForReactTag((ReactContext) webView.getContext(), reactTag).dispatchEvent(new TopLoadingErrorEvent(UIManagerHelper.getSurfaceId(webView), reactTag, eventData));
+        endNavigationRound(navigationIdentifier);
     }
 
     @Override
@@ -259,7 +318,7 @@ public class RNCWebViewClient extends WebViewClient {
         super.onReceivedHttpError(webView, request, errorResponse);
 
         if (request.isForMainFrame()) {
-            WritableMap eventData = createWebViewEvent(webView, request.getUrl().toString());
+            WritableMap eventData = createWebViewEvent(webView, request.getUrl().toString(), getActiveNavigationIdentifier());
             eventData.putInt("statusCode", errorResponse.getStatusCode());
             eventData.putString("description", errorResponse.getReasonPhrase());
 
@@ -290,7 +349,7 @@ public class RNCWebViewClient extends WebViewClient {
             return true;
         }
 
-        WritableMap event = createWebViewEvent(webView, webView.getUrl());
+        WritableMap event = createWebViewEvent(webView, webView.getUrl(), getActiveNavigationIdentifier());
         event.putBoolean("didCrash", detail.didCrash());
         int reactTag = RNCWebViewWrapper.getReactTagFromWebView(webView);
         UIManagerHelper.getEventDispatcherForReactTag((ReactContext) webView.getContext(), reactTag).dispatchEvent(new TopRenderProcessGoneEvent(UIManagerHelper.getSurfaceId(webView), reactTag, event));
@@ -299,12 +358,12 @@ public class RNCWebViewClient extends WebViewClient {
         return true;
     }
 
-    protected void emitFinishEvent(WebView webView, String url) {
+    protected void emitFinishEvent(WebView webView, String url, double navigationIdentifier) {
         int reactTag = RNCWebViewWrapper.getReactTagFromWebView(webView);
-        UIManagerHelper.getEventDispatcherForReactTag((ReactContext) webView.getContext(), reactTag).dispatchEvent(new TopLoadingFinishEvent(UIManagerHelper.getSurfaceId(webView), reactTag, createWebViewEvent(webView, url)));
+        UIManagerHelper.getEventDispatcherForReactTag((ReactContext) webView.getContext(), reactTag).dispatchEvent(new TopLoadingFinishEvent(UIManagerHelper.getSurfaceId(webView), reactTag, createWebViewEvent(webView, url, navigationIdentifier)));
     }
 
-    protected WritableMap createWebViewEvent(WebView webView, String url) {
+    protected WritableMap createWebViewEvent(WebView webView, String url, double navigationIdentifier) {
         WritableMap event = Arguments.createMap();
         event.putDouble("target", RNCWebViewWrapper.getReactTagFromWebView(webView));
         // Don't use webView.getUrl() here, the URL isn't updated to the new value yet in callbacks
@@ -314,6 +373,7 @@ public class RNCWebViewClient extends WebViewClient {
         event.putString("title", webView.getTitle());
         event.putBoolean("canGoBack", webView.canGoBack());
         event.putBoolean("canGoForward", webView.canGoForward());
+        event.putDouble("navigationIdentifier", navigationIdentifier);
         return event;
     }
 

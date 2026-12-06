@@ -126,6 +126,17 @@ RCTAutoInsetsProtocol>
 @property (nonatomic, strong) WKUserScript *injectedObjectJsonScript;
 @property (nonatomic, strong) WKUserScript *atStartScript;
 @property (nonatomic, strong) WKUserScript *atEndScript;
+// Monotonic counter that gives every top-frame navigation its own round
+// identity carried by all of its loading events.
+@property (nonatomic, assign) double nextNavigationIdentifier;
+// Maps a WKNavigation object to the round identity assigned when its policy
+// decision was made. Redirects keep the same WKNavigation (and thus the same
+// round) even when the landing URL changes.
+@property (nonatomic, strong) NSMapTable<WKNavigation *, NSNumber *> *navigationIdentifiers;
+// Round identities of top-frame navigations whose policy was allowed but
+// whose WKNavigation object has not been observed yet, keyed by request URL.
+// Consumed in didStartProvisionalNavigation.
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *pendingTopFrameNavigationIdentifiers;
 @end
 
 @implementation RNCWebViewImpl
@@ -169,6 +180,9 @@ RCTAutoInsetsProtocol>
     _directionalLockEnabled = YES;
     _useSharedProcessPool = YES;
     _cacheEnabled = YES;
+    _nextNavigationIdentifier = 1;
+    _navigationIdentifiers = [NSMapTable strongToStrongObjectsMapTable];
+    _pendingTopFrameNavigationIdentifiers = [[NSMutableDictionary alloc] init];
     _mediaPlaybackRequiresUserAction = YES;
     _automaticallyAdjustContentInsets = YES;
     _autoManageStatusBarEnabled = YES;
@@ -1315,6 +1329,14 @@ RCTAutoInsetsProtocol>
     NSURLRequest *request = navigationAction.request;
     BOOL isTopFrame = [request.URL isEqual:request.mainDocumentURL];
     BOOL hasTargetFrame = navigationAction.targetFrame != nil;
+    // Each top-frame navigation gets its own round identity. A third-party
+    // overlay navigation therefore cannot be answered on behalf of the main
+    // page, and every loading event can be attributed to the round that
+    // started it.
+    double navigationIdentifier = 0;
+    if (isTopFrame) {
+        navigationIdentifier = self.nextNavigationIdentifier++;
+    }
 
     if (_onOpenWindow && !hasTargetFrame) {
       // When OnOpenWindow should be called, we want to prevent the navigation
@@ -1334,6 +1356,7 @@ RCTAutoInsetsProtocol>
         int lockIdentifier = [[RNCWebViewDecisionManager getInstance] setDecisionHandler: ^(BOOL shouldStart){
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (!shouldStart) {
+                    [self discardPendingNavigationIdentifierForURL:request.URL];
                     decisionHandler(WKNavigationActionPolicyCancel);
                     return;
                 }
@@ -1343,7 +1366,8 @@ RCTAutoInsetsProtocol>
                         NSMutableDictionary<NSString *, id> *event = [self baseEvent];
                         [event addEntriesFromDictionary: @{
                             @"url": (request.URL).absoluteString,
-                            @"navigationType": navigationTypes[@(navigationType)]
+                            @"navigationType": navigationTypes[@(navigationType)],
+                            @"navigationIdentifier": @(navigationIdentifier)
                         }];
                         self->_onLoadingStart(event);
                     }
@@ -1351,6 +1375,11 @@ RCTAutoInsetsProtocol>
 
                 // Allow all navigation by default
                 decisionHandler(WKNavigationActionPolicyAllow);
+                if (isTopFrame) {
+                    @synchronized (self.pendingTopFrameNavigationIdentifiers) {
+                        self.pendingTopFrameNavigationIdentifiers[request.URL.absoluteString] = @(navigationIdentifier);
+                    }
+                }
             });
 
         }];
@@ -1365,7 +1394,8 @@ RCTAutoInsetsProtocol>
             @"navigationType": navigationTypes[@(navigationType)],
             @"isTopFrame": @(isTopFrame),
             @"hasTargetFrame": @(hasTargetFrame),
-            @"lockIdentifier": @(lockIdentifier)
+            @"lockIdentifier": @(lockIdentifier),
+            @"navigationIdentifier": @(navigationIdentifier)
         }];
         _onShouldStartLoadWithRequest(event);
         // decisionHandler(WKNavigationActionPolicyAllow);
@@ -1378,7 +1408,8 @@ RCTAutoInsetsProtocol>
             NSMutableDictionary<NSString *, id> *event = [self baseEvent];
             [event addEntriesFromDictionary: @{
                 @"url": (request.URL).absoluteString,
-                @"navigationType": navigationTypes[@(navigationType)]
+                @"navigationType": navigationTypes[@(navigationType)],
+                @"navigationIdentifier": @(navigationIdentifier)
             }];
             _onLoadingStart(event);
         }
@@ -1386,6 +1417,11 @@ RCTAutoInsetsProtocol>
 
     // Allow all navigation by default
     decisionHandler(WKNavigationActionPolicyAllow);
+    if (isTopFrame) {
+        @synchronized (self.pendingTopFrameNavigationIdentifiers) {
+            self.pendingTopFrameNavigationIdentifiers[request.URL.absoluteString] = @(navigationIdentifier);
+        }
+    }
 }
 
 /**
@@ -1446,6 +1482,54 @@ RCTAutoInsetsProtocol>
  * Called when an error occurs while the web view is loading content.
  * @see https://fburl.com/km6vqenw
  */
+- (void)                  webView:(WKWebView *)webView
+  didStartProvisionalNavigation:(WKNavigation *)navigation
+{
+  // Bind the WKNavigation object to the round identity assigned when its
+  // navigation policy was decided. Redirects reuse the same WKNavigation, so
+  // the landing page is reported under the same round even after the URL
+  // changes.
+  NSNumber *navigationIdentifier = [self.navigationIdentifiers objectForKey:navigation];
+  @synchronized (self.pendingTopFrameNavigationIdentifiers) {
+    if (navigationIdentifier == nil) {
+      NSString *url = webView.URL.absoluteString;
+      navigationIdentifier = self.pendingTopFrameNavigationIdentifiers[url];
+      if (navigationIdentifier != nil) {
+        [self.pendingTopFrameNavigationIdentifiers removeObjectForKey:url];
+      } else if (self.pendingTopFrameNavigationIdentifiers.count > 0) {
+        // Redirects may change the URL between the policy decision and this
+        // callback; fall back to the single pending round in that case.
+        NSString *pendingKey = self.pendingTopFrameNavigationIdentifiers.allKeys.firstObject;
+        navigationIdentifier = self.pendingTopFrameNavigationIdentifiers[pendingKey];
+        [self.pendingTopFrameNavigationIdentifiers removeObjectForKey:pendingKey];
+      }
+    }
+  }
+  if (navigationIdentifier != nil) {
+    [self.navigationIdentifiers setObject:navigationIdentifier forKey:navigation];
+  }
+}
+
+- (double)consumeNavigationIdentifierForNavigation:(WKNavigation *)navigation
+{
+  NSNumber *navigationIdentifier = [self.navigationIdentifiers objectForKey:navigation];
+  if (navigationIdentifier != nil) {
+    [self.navigationIdentifiers removeObjectForKey:navigation];
+    return navigationIdentifier.doubleValue;
+  }
+  return 0;
+}
+
+- (void)discardPendingNavigationIdentifierForURL:(NSURL *)url
+{
+  if (url == nil) {
+    return;
+  }
+  @synchronized (self.pendingTopFrameNavigationIdentifiers) {
+    [self.pendingTopFrameNavigationIdentifiers removeObjectForKey:url.absoluteString];
+  }
+}
+
 - (void)               webView:(WKWebView *)webView
   didFailProvisionalNavigation:(WKNavigation *)navigation
                      withError:(NSError *)error
@@ -1456,6 +1540,7 @@ RCTAutoInsetsProtocol>
       // a new URL in the WebView before the previous one came back. We can just
       // ignore these since they aren't real errors.
       // http://stackoverflow.com/questions/1024748/how-do-i-fix-nsurlerrordomain-error-999-in-iphone-3-0-os
+      [self consumeNavigationIdentifierForNavigation:navigation];
       return;
     }
 
@@ -1464,15 +1549,18 @@ RCTAutoInsetsProtocol>
       // Error code 102 "Frame load interrupted" is raised by the WKWebView
       // when the URL is from an http redirect. This is a common pattern when
       // implementing OAuth with a WebView.
+      [self consumeNavigationIdentifierForNavigation:navigation];
       return;
     }
 
+    double navigationIdentifier = [self consumeNavigationIdentifierForNavigation:navigation];
     NSMutableDictionary<NSString *, id> *event = [self baseEvent];
     [event addEntriesFromDictionary:@{
       @"didFailProvisionalNavigation": @YES,
       @"domain": error.domain,
       @"code": @(error.code),
       @"description": error.localizedDescription,
+      @"navigationIdentifier": @(navigationIdentifier),
     }];
     _onLoadingError(event);
   }
@@ -1538,7 +1626,12 @@ didFinishNavigation:(WKNavigation *)navigation
   }
 
   if (_onLoadingFinish) {
-    _onLoadingFinish([self baseEvent]);
+    double navigationIdentifier = [self consumeNavigationIdentifierForNavigation:navigation];
+    NSMutableDictionary<NSString *, id> *event = [self baseEvent];
+    [event addEntriesFromDictionary:@{
+      @"navigationIdentifier": @(navigationIdentifier),
+    }];
+    _onLoadingFinish(event);
   }
 }
 

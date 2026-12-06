@@ -82,6 +82,14 @@ export interface WebViewNativeEvent {
   canGoBack: boolean;
   canGoForward: boolean;
   lockIdentifier: number;
+  /**
+   * Identifies the navigation round this event belongs to. Every top-frame
+   * navigation gets a unique identifier which all of its start / finish /
+   * error / progress events carry, so late events from a previous navigation
+   * can never affect the loading state of the current one. `0` means the
+   * native side did not associate the event with any navigation round.
+   */
+  navigationIdentifier?: number;
 }
 
 export interface WebViewNativeProgressEvent extends WebViewNativeEvent {

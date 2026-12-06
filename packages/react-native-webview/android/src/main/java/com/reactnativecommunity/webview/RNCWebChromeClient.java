@@ -135,6 +135,10 @@ public class RNCWebChromeClient extends WebChromeClient implements LifecycleEven
         event.putBoolean("canGoBack", webView.canGoBack());
         event.putBoolean("canGoForward", webView.canGoForward());
         event.putDouble("progress", (float) newProgress / 100);
+        RNCWebViewClient webViewClient = ((RNCWebView) webView).getRNCWebViewClient();
+        if (webViewClient != null) {
+            event.putDouble("navigationIdentifier", webViewClient.getActiveNavigationIdentifier());
+        }
 
         UIManagerHelper.getEventDispatcherForReactTag(this.mWebView.getThemedReactContext(), reactTag).dispatchEvent(new TopLoadingProgressEvent(UIManagerHelper.getSurfaceId(webView), reactTag, event));
     }

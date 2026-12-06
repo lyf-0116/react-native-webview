@@ -96,6 +96,7 @@ static inline std::string nullSafeStringWithLength(id value) {
                 facebook::react::RNCWebViewEventEmitter::OnShouldStartLoadWithRequest data = {
                     .url = nullSafeString([dictionary valueForKey:@"url"]),
                     .lockIdentifier = [[dictionary valueForKey:@"lockIdentifier"] doubleValue],
+                    .navigationIdentifier = [[dictionary valueForKey:@"navigationIdentifier"] doubleValue],
                     .title = nullSafeString([dictionary valueForKey:@"title"]),
                     .navigationType = stringToOnShouldStartLoadWithRequestNavigationTypeEnum(nullSafeString([dictionary valueForKey:@"navigationType"])),
                     .canGoBack = static_cast<bool>([[dictionary valueForKey:@"canGoBack"] boolValue]),
@@ -113,6 +114,7 @@ static inline std::string nullSafeStringWithLength(id value) {
                 facebook::react::RNCWebViewEventEmitter::OnLoadingStart data = {
                     .url = nullSafeString([dictionary valueForKey:@"url"]),
                     .lockIdentifier = [[dictionary valueForKey:@"lockIdentifier"] doubleValue],
+                    .navigationIdentifier = [[dictionary valueForKey:@"navigationIdentifier"] doubleValue],
                     .title = nullSafeString([dictionary valueForKey:@"title"]),
                     .navigationType = stringToOnLoadingStartNavigationTypeEnum(nullSafeString([dictionary valueForKey:@"navigationType"])),
                     .canGoBack = static_cast<bool>([[dictionary valueForKey:@"canGoBack"] boolValue]),
@@ -129,6 +131,7 @@ static inline std::string nullSafeStringWithLength(id value) {
                 facebook::react::RNCWebViewEventEmitter::OnLoadingError data = {
                     .url = nullSafeString([dictionary valueForKey:@"url"]),
                     .lockIdentifier = [[dictionary valueForKey:@"lockIdentifier"] doubleValue],
+                    .navigationIdentifier = [[dictionary valueForKey:@"navigationIdentifier"] doubleValue],
                     .title = nullSafeString([dictionary valueForKey:@"title"]),
                     .code = [[dictionary valueForKey:@"code"] intValue],
                     .description = nullSafeString([dictionary valueForKey:@"description"]),
@@ -161,6 +164,7 @@ static inline std::string nullSafeStringWithLength(id value) {
                 facebook::react::RNCWebViewEventEmitter::OnLoadingFinish data = {
                     .url = nullSafeString([dictionary valueForKey:@"url"]),
                     .lockIdentifier = [[dictionary valueForKey:@"lockIdentifier"] doubleValue],
+                    .navigationIdentifier = [[dictionary valueForKey:@"navigationIdentifier"] doubleValue],
                     .title = nullSafeString([dictionary valueForKey:@"title"]),
                     .navigationType = stringToOnLoadingFinishNavigationTypeEnum(nullSafeStringWithLength([dictionary valueForKey:@"navigationType"])),
                     .canGoBack = static_cast<bool>([[dictionary valueForKey:@"canGoBack"] boolValue]),

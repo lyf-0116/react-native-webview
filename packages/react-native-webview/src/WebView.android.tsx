@@ -99,7 +99,7 @@ const WebViewComponent = forwardRef<unknown, AndroidWebViewProps>(
 
     const onShouldStartLoadWithRequestCallback = useCallback(
       (shouldStart: boolean, url: string, lockIdentifier?: number) => {
-        if (lockIdentifier) {
+        if (lockIdentifier !== undefined && lockIdentifier !== 0) {
           RNCWebViewModule.shouldStartLoadWithLockIdentifier(shouldStart, lockIdentifier);
         } else if (shouldStart && webViewRef.current) {
           Commands.loadUrl(webViewRef.current, url);

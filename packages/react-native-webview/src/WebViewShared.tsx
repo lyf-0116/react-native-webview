@@ -16,6 +16,7 @@ import {
   WebViewTerminatedEvent,
 } from './WebViewTypes';
 import styles from './WebView.styles';
+import NavigationRoundState from './navigationRoundState';
 
 const defaultOriginWhitelist = ['http://*', 'https://*'] as const;
 
@@ -133,7 +134,27 @@ export const useWebViewLogic = ({
     startInLoadingState ? 'LOADING' : 'IDLE',
   );
   const [lastErrorEvent, setLastErrorEvent] = useState<WebViewError | null>(null);
-  const startUrl = useRef<string | null>(null);
+  // Tracks the navigation round that currently owns the loading mask.
+  const navigationRound = useRef(new NavigationRoundState());
+
+  const beginNavigationRound = useCallback((event: WebViewNavigationEvent) => {
+    navigationRound.current.begin(event.nativeEvent.url, event.nativeEvent.navigationIdentifier);
+  }, []);
+
+  const isCurrentNavigationRound = useCallback(
+    (event: WebViewNavigationEvent | WebViewErrorEvent | WebViewProgressEvent) => {
+      return navigationRound.current.isActiveRound(
+        event.nativeEvent.url,
+        event.nativeEvent.navigationIdentifier,
+        Platform.OS,
+      );
+    },
+    [],
+  );
+
+  const endNavigationRound = useCallback(() => {
+    navigationRound.current.end();
+  }, []);
 
   const updateNavigationState = useCallback(
     (event: WebViewNavigationEvent) => {
@@ -144,14 +165,11 @@ export const useWebViewLogic = ({
 
   const onLoadingStart = useCallback(
     (event: WebViewNavigationEvent) => {
-      // Needed for android
-      startUrl.current = event.nativeEvent.url;
-      // !Needed for android
-
+      beginNavigationRound(event);
       onLoadStart?.(event);
       updateNavigationState(event);
     },
-    [onLoadStart, updateNavigationState],
+    [beginNavigationRound, onLoadStart, updateNavigationState],
   );
 
   const onLoadingError = useCallback(
@@ -166,10 +184,13 @@ export const useWebViewLogic = ({
       if (event.isDefaultPrevented()) {
         return;
       }
-      setViewState('ERROR');
-      setLastErrorEvent(event.nativeEvent);
+      if (isCurrentNavigationRound(event)) {
+        endNavigationRound();
+        setViewState('ERROR');
+        setLastErrorEvent(event.nativeEvent);
+      }
     },
-    [onError, onLoadEnd],
+    [onError, onLoadEnd, isCurrentNavigationRound, endNavigationRound],
   );
 
   const onLoadingSubResourceError = useCallback(
@@ -208,17 +229,17 @@ export const useWebViewLogic = ({
     (event: WebViewNavigationEvent) => {
       onLoad?.(event);
       onLoadEnd?.(event);
-      const {
-        nativeEvent: { url },
-      } = event;
-      // on Android, only if url === startUrl
-      if (Platform.OS !== 'android' || url === startUrl.current) {
+      // Only the finish event of the navigation round that opened the mask may
+      // close it. On redirects the landing page keeps the same round identity
+      // even though its URL changed, while a newer navigation starts a fresh
+      // round whose stale predecessor events are ignored here.
+      if (isCurrentNavigationRound(event)) {
+        endNavigationRound();
         setViewState('IDLE');
       }
-      // !on Android, only if url === startUrl
       updateNavigationState(event);
     },
-    [onLoad, onLoadEnd, updateNavigationState],
+    [onLoad, onLoadEnd, isCurrentNavigationRound, endNavigationRound, updateNavigationState],
   );
 
   const onMessage = useCallback(
@@ -233,14 +254,16 @@ export const useWebViewLogic = ({
       const {
         nativeEvent: { progress },
       } = event;
-      // patch for Android only
-      if (Platform.OS === 'android' && progress === 1) {
+      // patch for Android only: a full-progress event ends the loading mask,
+      // but only when it belongs to the navigation round that opened it.
+      if (Platform.OS === 'android' && progress === 1 && isCurrentNavigationRound(event)) {
+        endNavigationRound();
         setViewState((prevViewState) => (prevViewState === 'LOADING' ? 'IDLE' : prevViewState));
       }
       // !patch for Android only
       onLoadProgress?.(event);
     },
-    [onLoadProgress],
+    [onLoadProgress, isCurrentNavigationRound, endNavigationRound],
   );
 
   const onShouldStartLoadWithRequest = useMemo(

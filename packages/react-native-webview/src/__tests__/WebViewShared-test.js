@@ -58,6 +58,27 @@ describe('WebViewShared', () => {
       expect(loadRequest).toHaveBeenCalledWith(true, 'https://www.example.com/', 1);
     });
 
+    test('the reply carries the url and lock of the request itself', async () => {
+      // A navigation started from an embedded overlay must be answered with
+      // its own url and lock identifier, never the main page's.
+      const onShouldStartLoadWithRequest = createOnShouldStartLoadWithRequest(
+        loadRequest,
+        defaultOriginWhitelist,
+      );
+
+      onShouldStartLoadWithRequest({
+        nativeEvent: {
+          url: 'https://overlay.example/deeplink',
+          lockIdentifier: 42,
+          navigationIdentifier: 99,
+        },
+      });
+
+      await flushPromises();
+
+      expect(loadRequest).toHaveBeenCalledWith(true, 'https://overlay.example/deeplink', 42);
+    });
+
     test('Linking.openURL is called without onShouldStartLoadWithRequest override', async () => {
       const onShouldStartLoadWithRequest = createOnShouldStartLoadWithRequest(
         loadRequest,

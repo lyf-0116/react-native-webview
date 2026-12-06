@@ -16,6 +16,8 @@
 
 #import "RNCWebViewDecisionManager.h"
 
+@class WKNavigation;
+
 typedef enum RNCWebViewPermissionGrantType : NSUInteger {
   RNCWebViewPermissionGrantType_GrantIfSameHost_ElsePrompt,
   RNCWebViewPermissionGrantType_GrantIfSameHost_ElseDeny,
